@@ -1,0 +1,61 @@
+.idea/
+.vscode/
+*.iml
+
+# Maven / Java
+target/
+out/
+*.class
+*.jar
+dependency-reduced-pom.xml
+
+# Logs
+*.log
+dd.log
+nohup.out
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*~
+*.swp
+
+# IDE / Eclipse
+.project
+.classpath
+.settings/
+
+# IntelliJ
+/.idea
+/*.iws
+
+# Python venvs (if any)
+venv/
+.venv/
+env/
+
+# Large datasets and local data directories
+/current/
+/data/
+/input/
+/input-*/
+input/
+input-*/
+**/input/
+**/input-*/
+
+# Output and merged data directories
+/final-project-output/
+/final-project/
+/merged_output/
+ouput/
+
+# Hadoop / Yarn local state
+.yarn/
+.hadoop/
+
+# packaged distribution
+*.tar.gz
+*.zip
