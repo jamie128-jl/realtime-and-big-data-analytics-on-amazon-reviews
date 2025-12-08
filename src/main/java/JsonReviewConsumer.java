@@ -21,12 +21,51 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Properties;
+import java.util.Arrays;
+import java.util.HashSet;
 
-// 基于记录自带 timestamp 字段做“首条记录对齐”的滚动小时聚合，并把计数与均值写到两个 Kafka 主题
+// 基于记录自带 timestamp 字段做"首条记录对齐"的滚动小时聚合，并把计数与均值写到两个 Kafka 主题
 public class JsonReviewConsumer {
 
     private static final String BOOTSTRAP_SERVERS = "nyu-dataproc-w-0:9092";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    private static final String[] ALL_CATEGORIES = {
+        "All_Beauty",
+        "Amazon_Fashion",
+        "Appliances",
+        "Arts_Crafts_and_Sewing",
+        "Automotive",
+        "Baby_Products",
+        "Beauty_and_Personal_Care",
+        "Books",
+        "CDs_and_Vinyl",
+        "Cell_Phones_and_Accessories",
+        "Clothing_Shoes_and_Jewelry",
+        "Digital_Music",
+        "Electronics",
+        "Gift_Cards",
+        "Grocery_and_Gourmet_Food",
+        "Handmade_Products",
+        "Health_and_Household",
+        "Health_and_Personal_Care",
+        "Home_and_Kitchen",
+        "Industrial_and_Scientific",
+        "Kindle_Store",
+        "Magazine_Subscriptions",
+        "Movies_and_TV",
+        "Musical_Instruments",
+        "Office_Products",
+        "Patio_Lawn_and_Garden",
+        "Pet_Supplies",
+        "Software",
+        "Sports_and_Outdoors",
+        "Subscription_Boxes",
+        "Tools_and_Home_Improvement",
+        "Toys_and_Games",
+        "Video_Games",
+        "Unknown"
+    };
 
     public static void main(String[] args) throws Exception {
         // args[0]: 输入 topic, args[1]: 聚合窗口大小（小时）
@@ -65,7 +104,7 @@ public class JsonReviewConsumer {
 
         // 基于记录里的 timestamp 字段进行滚动窗口聚合（按小时，首条记录定义窗口起点）
         // 注意：窗口划分只看时间，不按 category 分区；但窗口内对每个 category 分别计算 count / avg
-        DataStream<WindowAggregation> aggregated = reviews
+        DataStream<WindowAggregationOutput> aggregated = reviews
                 .keyBy(r -> 0) // 单一 key，确保全局窗口仅由时间驱动
                 .process(new GlobalWindowAggregator(windowSizeMillis));
 
@@ -110,19 +149,32 @@ public class JsonReviewConsumer {
         return new ReviewRecord(category, rating, timestamp);
     }
 
-    private static String toCountJson(WindowAggregation agg) throws Exception {
+    private static String toCountJson(WindowAggregationOutput agg) throws Exception {
         ObjectNode node = OBJECT_MAPPER.createObjectNode();
-        node.put("category", agg.category);
         node.put("windowStart", agg.windowStart);
-        node.put("count", agg.count);
+        
+        ObjectNode categories = OBJECT_MAPPER.createObjectNode();
+        for (String category : ALL_CATEGORIES) {
+            CategoryAgg catAgg = agg.categoryAggs.getOrDefault(category, new CategoryAgg(0L, 0.0));
+            categories.put(category, catAgg.count);
+        }
+        node.set("categories", categories);
+        
         return OBJECT_MAPPER.writeValueAsString(node);
     }
 
-    private static String toAverageJson(WindowAggregation agg) throws Exception {
+    private static String toAverageJson(WindowAggregationOutput agg) throws Exception {
         ObjectNode node = OBJECT_MAPPER.createObjectNode();
-        node.put("category", agg.category);
         node.put("windowStart", agg.windowStart);
-        node.put("average", agg.average);
+        
+        ObjectNode categories = OBJECT_MAPPER.createObjectNode();
+        for (String category : ALL_CATEGORIES) {
+            CategoryAgg catAgg = agg.categoryAggs.getOrDefault(category, new CategoryAgg(0L, 0.0));
+            double avg = catAgg.count > 0 ? catAgg.ratingSum / catAgg.count : 0.0;
+            categories.put(category, avg);
+        }
+        node.set("categories", categories);
+        
         return OBJECT_MAPPER.writeValueAsString(node);
     }
 
@@ -141,27 +193,37 @@ public class JsonReviewConsumer {
         }
     }
 
-    public static class WindowAggregation {
-        public String category;
+    public static class WindowAggregationOutput {
         public long windowStart;
-        public long count;
-        public double average;
+        public Map<String, CategoryAgg> categoryAggs;
 
-        public WindowAggregation() {
+        public WindowAggregationOutput() {
         }
 
-        public WindowAggregation(String category, long windowStart, long count, double average) {
-            this.category = category;
+        public WindowAggregationOutput(long windowStart, Map<String, CategoryAgg> categoryAggs) {
             this.windowStart = windowStart;
+            this.categoryAggs = categoryAggs;
+        }
+    }
+
+    public static class CategoryAgg {
+        public long count;
+        public double ratingSum;
+
+        public CategoryAgg() {
+        }
+
+        public CategoryAgg(long count, double ratingSum) {
             this.count = count;
-            this.average = average;
+            this.ratingSum = ratingSum;
         }
     }
 
     /**
      * 全局窗口按时间切分：首条记录 timestamp 为窗口起点，超过窗口长度则输出上一窗口全部 category 的聚合。
+     * 每个窗口输出一个 WindowAggregationOutput，包含所有分类的统计。
      */
-    public static class GlobalWindowAggregator extends KeyedProcessFunction<Integer, ReviewRecord, WindowAggregation> {
+    public static class GlobalWindowAggregator extends KeyedProcessFunction<Integer, ReviewRecord, WindowAggregationOutput> {
         private final long windowSizeMillis;
         private transient ValueState<Long> windowStartState; // 当前窗口起点
         private transient MapState<String, CategoryAgg> categoryAggState; // 窗口内各 category 的计数与评分和
@@ -185,7 +247,7 @@ public class JsonReviewConsumer {
         }
 
         @Override
-        public void processElement(ReviewRecord value, Context ctx, Collector<WindowAggregation> out) throws Exception {
+        public void processElement(ReviewRecord value, Context ctx, Collector<WindowAggregationOutput> out) throws Exception {
             if (value == null) {
                 return;
             }
@@ -221,31 +283,15 @@ public class JsonReviewConsumer {
             categoryAggState.put(category, agg);
         }
 
-        private void emitWindow(Collector<WindowAggregation> out, long windowStart) throws Exception {
+        private void emitWindow(Collector<WindowAggregationOutput> out, long windowStart) throws Exception {
+            // 获取所有当前聚合的分类数据
+            Map<String, CategoryAgg> allCategoryAggs = new java.util.HashMap<>();
             for (Map.Entry<String, CategoryAgg> entry : categoryAggState.entries()) {
-                CategoryAgg agg = entry.getValue();
-                if (agg.count == 0) {
-                    continue;
-                }
-                double avg = agg.ratingSum / agg.count;
-                out.collect(new WindowAggregation(entry.getKey(), windowStart, agg.count, avg));
+                allCategoryAggs.put(entry.getKey(), entry.getValue());
             }
-        }
-
-        /**
-         * 仅用于 MapState 序列化的简单聚合类。
-         */
-        public static class CategoryAgg {
-            public long count;
-            public double ratingSum;
-
-            public CategoryAgg() {
-            }
-
-            public CategoryAgg(long count, double ratingSum) {
-                this.count = count;
-                this.ratingSum = ratingSum;
-            }
+            
+            // 输出一个包含所有分类的聚合对象
+            out.collect(new WindowAggregationOutput(windowStart, allCategoryAggs));
         }
     }
 }

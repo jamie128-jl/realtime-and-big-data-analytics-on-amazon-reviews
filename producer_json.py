@@ -35,7 +35,7 @@ def produce(output_dir: str,
     # 创建Kafka producer
     producer = KafkaProducer(
         bootstrap_servers=bootstrap_servers.split(","),
-        compression_type=None,  # 不压缩，让Flink SimpleStringSchema能直接读取
+        compression_type="gzip",
         value_serializer=lambda v: json.dumps(v).encode('utf-8')
     )
 
