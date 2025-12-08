@@ -1,100 +1,251 @@
-import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.serialization.SimpleStringSchema;
-import org.apache.flink.connector.kafka.source.KafkaSource;
-import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.api.common.typeinfo.TypeHint;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
+import org.apache.flink.connector.kafka.sink.KafkaSink;
+import org.apache.flink.streaming.connectors.kafka.FlinkKafkaConsumer;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.flink.streaming.api.functions.windowing.WindowFunction;
-import org.apache.flink.streaming.api.windowing.assigners.TumblingProcessingTimeWindows;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.streaming.api.windowing.time.Time;
-import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
 import org.apache.flink.util.Collector;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.util.Map;
+import java.util.Properties;
+
+// 基于记录自带 timestamp 字段做“首条记录对齐”的滚动小时聚合，并把计数与均值写到两个 Kafka 主题
 public class JsonReviewConsumer {
 
+    private static final String BOOTSTRAP_SERVERS = "nyu-dataproc-w-0:9092";
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     public static void main(String[] args) throws Exception {
-        // 设置执行环境
-        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        // args[0]: 输入 topic, args[1]: 聚合窗口大小（小时）
+        if (args.length < 2) {
+            System.err.println("Usage: JsonReviewConsumer <input-topic> <window-hours>");
+            return;
+        }
 
-        // 创建 Kafka Source（读取JSON字符串）
-        KafkaSource<String> kafkaSource = KafkaSource.<String>builder()
-                .setBootstrapServers("nyu-dataproc-w-0:9092")
-                .setTopics("reviewsstream_json") /// 使用的topic
-                .setGroupId("flink-json-consumer")
-                .setStartingOffsets(OffsetsInitializer.earliest())
-                .setValueOnlyDeserializer(new SimpleStringSchema())
-                .build();
+        String inputTopic = args[0];
+        long windowHours = Long.parseLong(args[1]);
+        if (windowHours <= 0) {
+            throw new IllegalArgumentException("window-hours must be greater than 0");
+        }
 
-        // 创建数据流
-        DataStream<String> jsonStream = env.fromSource(
-                kafkaSource,
-                WatermarkStrategy.noWatermarks(),
-                "Kafka JSON Source"
-        );
+        long windowSizeMillis = Time.hours(windowHours).toMilliseconds(); // 小时转毫秒
 
-        // 解析JSON并转换为ReviewData
-        DataStream<ReviewData> reviews = jsonStream.map(json -> {
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode node = mapper.readTree(json);
-            return new ReviewData(
-                    node.has("category") ? node.get("category").asText("Unknown") : "Unknown",
-                    node.has("rating") ? node.get("rating").asDouble(0.0) : 0.0
-            );
-        });
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(); // 默认流执行环境
+        env.setParallelism(1); // 设置并行度为1，避免资源不足
 
-        // 按 category 分组，使用 10 秒的滚动窗口进行聚合
-        DataStream<String> result = reviews
-                .keyBy(r -> r.category)
-                .window(TumblingProcessingTimeWindows.of(Time.seconds(10)))
-                .apply(new ReviewWindowFunction());
+        // 使用老的 FlinkKafkaConsumer API（稳定，无序列化bug）
+        Properties props = new Properties();
+        props.setProperty("bootstrap.servers", BOOTSTRAP_SERVERS);
+        props.setProperty("group.id", "flink-json-consumer");
         
-        result.print();
+        FlinkKafkaConsumer<String> kafkaConsumer = new FlinkKafkaConsumer<>(
+                inputTopic,
+                new SimpleStringSchema(),
+                props
+        );
+        kafkaConsumer.setStartFromEarliest(); // 从最早的offset开始读取
 
-        // 执行
-        env.execute("JSON Review Consumer with Windowed Aggregation");
+        // 读取 JSON 字符串 -> 解析成包含 category/rating/timestamp 的 ReviewRecord
+        DataStream<ReviewRecord> reviews = env
+                .addSource(kafkaConsumer, "Kafka JSON Source")
+                .map(JsonReviewConsumer::parseReview);
+
+        // 基于记录里的 timestamp 字段进行滚动窗口聚合（按小时，首条记录定义窗口起点）
+        // 注意：窗口划分只看时间，不按 category 分区；但窗口内对每个 category 分别计算 count / avg
+        DataStream<WindowAggregation> aggregated = reviews
+                .keyBy(r -> 0) // 单一 key，确保全局窗口仅由时间驱动
+                .process(new GlobalWindowAggregator(windowSizeMillis));
+
+        // 向两个 output topics 输出聚合结果
+        KafkaSink<String> countSink = buildSink("reviews_cnt");
+        KafkaSink<String> rateSink = buildSink("reviews_rate");
+
+        aggregated
+                .map(JsonReviewConsumer::toCountJson)
+                .name("to reviews_cnt json")
+                .sinkTo(countSink)
+                .name("reviews_cnt sink");
+
+        aggregated
+                .map(JsonReviewConsumer::toAverageJson)
+                .name("to reviews_rate json")
+                .sinkTo(rateSink)
+                .name("reviews_rate sink");
+
+        env.execute("JSON Review Consumer with Timestamp Windows");
     }
 
-    /**
-     * 简单的Review数据类
-     */
-    public static class ReviewData {
+    private static KafkaSink<String> buildSink(String topic) {
+        return KafkaSink.<String>builder()
+                .setBootstrapServers(BOOTSTRAP_SERVERS)
+                .setRecordSerializer(
+                        KafkaRecordSerializationSchema.builder()
+                                .setTopic(topic)
+                                .setValueSerializationSchema(new SimpleStringSchema())
+                                .build()
+                )
+                .setDeliverGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
+                .build();
+    }
+
+    private static ReviewRecord parseReview(String json) throws Exception {
+        JsonNode node = OBJECT_MAPPER.readTree(json);
+        String category = node.has("category") ? node.get("category").asText("Unknown") : "Unknown";
+        double rating = node.has("rating") ? node.get("rating").asDouble(0.0) : 0.0;
+        long timestamp = node.has("timestamp") ? node.get("timestamp").asLong(0L) : 0L;
+
+        return new ReviewRecord(category, rating, timestamp);
+    }
+
+    private static String toCountJson(WindowAggregation agg) throws Exception {
+        ObjectNode node = OBJECT_MAPPER.createObjectNode();
+        node.put("category", agg.category);
+        node.put("windowStart", agg.windowStart);
+        node.put("count", agg.count);
+        return OBJECT_MAPPER.writeValueAsString(node);
+    }
+
+    private static String toAverageJson(WindowAggregation agg) throws Exception {
+        ObjectNode node = OBJECT_MAPPER.createObjectNode();
+        node.put("category", agg.category);
+        node.put("windowStart", agg.windowStart);
+        node.put("average", agg.average);
+        return OBJECT_MAPPER.writeValueAsString(node);
+    }
+
+    public static class ReviewRecord {
         public String category;
         public double rating;
+        public long timestamp;
 
-        public ReviewData() {}
+        public ReviewRecord() {
+        }
 
-        public ReviewData(String category, double rating) {
+        public ReviewRecord(String category, double rating, long timestamp) {
             this.category = category;
             this.rating = rating;
+            this.timestamp = timestamp;
+        }
+    }
+
+    public static class WindowAggregation {
+        public String category;
+        public long windowStart;
+        public long count;
+        public double average;
+
+        public WindowAggregation() {
+        }
+
+        public WindowAggregation(String category, long windowStart, long count, double average) {
+            this.category = category;
+            this.windowStart = windowStart;
+            this.count = count;
+            this.average = average;
         }
     }
 
     /**
-     * 窗口函数：计算并输出聚合结果
+     * 全局窗口按时间切分：首条记录 timestamp 为窗口起点，超过窗口长度则输出上一窗口全部 category 的聚合。
      */
-    public static class ReviewWindowFunction implements WindowFunction<ReviewData, String, String, TimeWindow> {
+    public static class GlobalWindowAggregator extends KeyedProcessFunction<Integer, ReviewRecord, WindowAggregation> {
+        private final long windowSizeMillis;
+        private transient ValueState<Long> windowStartState; // 当前窗口起点
+        private transient MapState<String, CategoryAgg> categoryAggState; // 窗口内各 category 的计数与评分和
+
+        public GlobalWindowAggregator(long windowSizeMillis) {
+            this.windowSizeMillis = windowSizeMillis;
+        }
+
         @Override
-        public void apply(String category, TimeWindow window, Iterable<ReviewData> input, Collector<String> out) {
-            long count = 0;
-            double ratingSum = 0.0;
-            
-            // 迭代所有输入并聚合
-            for (ReviewData review : input) {
-                count++;
-                ratingSum += review.rating;
+        public void open(org.apache.flink.configuration.Configuration parameters) {
+            ValueStateDescriptor<Long> windowStartDesc =
+                    new ValueStateDescriptor<>("windowStart", Long.class);
+            windowStartState = getRuntimeContext().getState(windowStartDesc);
+
+            MapStateDescriptor<String, CategoryAgg> categoryAggDesc =
+                    new MapStateDescriptor<>(
+                            "categoryAgg",
+                            TypeInformation.of(String.class),
+                            TypeInformation.of(new TypeHint<CategoryAgg>() {}));
+            categoryAggState = getRuntimeContext().getMapState(categoryAggDesc);
+        }
+
+        @Override
+        public void processElement(ReviewRecord value, Context ctx, Collector<WindowAggregation> out) throws Exception {
+            if (value == null) {
+                return;
             }
-            
-            double avgRating = count > 0 ? ratingSum / count : 0.0;
-            
-            String result = String.format(
-                    "Category: %-40s | Count: %10d | Avg Rating: %.2f",
-                    category,
-                    count,
-                    avgRating
-            );
-            out.collect(result);
+
+            Long windowStart = windowStartState.value();
+            if (windowStart == null) {
+                // 首次读到任何记录，当前 timestamp 作为全局窗口起点
+                windowStartState.update(value.timestamp);
+                addToCategoryAgg(value.category, value.rating);
+                return;
+            }
+
+            long windowEnd = windowStart + windowSizeMillis;
+            if (value.timestamp < windowEnd) {
+                // 仍在同一窗口内，累计计数与评分和
+                addToCategoryAgg(value.category, value.rating);
+            } else {
+                // 超过窗口边界：输出上一窗口全部 category 聚合，开启新窗口
+                emitWindow(out, windowStart);
+                categoryAggState.clear();
+                windowStartState.update(value.timestamp);
+                addToCategoryAgg(value.category, value.rating);
+            }
+        }
+
+        private void addToCategoryAgg(String category, double rating) throws Exception {
+            CategoryAgg agg = categoryAggState.get(category);
+            if (agg == null) {
+                agg = new CategoryAgg(0L, 0.0);
+            }
+            agg.count += 1;
+            agg.ratingSum += rating;
+            categoryAggState.put(category, agg);
+        }
+
+        private void emitWindow(Collector<WindowAggregation> out, long windowStart) throws Exception {
+            for (Map.Entry<String, CategoryAgg> entry : categoryAggState.entries()) {
+                CategoryAgg agg = entry.getValue();
+                if (agg.count == 0) {
+                    continue;
+                }
+                double avg = agg.ratingSum / agg.count;
+                out.collect(new WindowAggregation(entry.getKey(), windowStart, agg.count, avg));
+            }
+        }
+
+        /**
+         * 仅用于 MapState 序列化的简单聚合类。
+         */
+        public static class CategoryAgg {
+            public long count;
+            public double ratingSum;
+
+            public CategoryAgg() {
+            }
+
+            public CategoryAgg(long count, double ratingSum) {
+                this.count = count;
+                this.ratingSum = ratingSum;
+            }
         }
     }
 }
