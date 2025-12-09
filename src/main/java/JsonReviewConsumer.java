@@ -111,7 +111,7 @@ public class JsonReviewConsumer {
                 .process(new GlobalWindowAggregator(countWindowSizeMillis))
                 .name("count aggregation");
 
-        // 平均值聚合：使用 avgWindowSizeMillis
+        // 平均值聚合：使用 avgWindowSizeMillis，当品类为空时保持上一个窗口的平均值
         DataStream<WindowAggregationOutput> avgAggregated = reviews
                 .keyBy(r -> 0) // 单一 key，确保全局窗口仅由时间驱动
                 .process(new GlobalWindowAggregator(avgWindowSizeMillis))
@@ -178,9 +178,16 @@ public class JsonReviewConsumer {
         
         ObjectNode categories = OBJECT_MAPPER.createObjectNode();
         for (String category : ALL_CATEGORIES) {
-            CategoryAgg catAgg = agg.categoryAggs.getOrDefault(category, new CategoryAgg(0L, 0.0));
-            double avg = catAgg.count > 0 ? catAgg.ratingSum / catAgg.count : 0.0;
-            categories.put(category, avg);
+            CategoryAgg catAgg = agg.categoryAggs.get(category);
+            if (catAgg != null && catAgg.count > 0) {
+                // 当前窗口有数据，计算平均值
+                double avg = catAgg.ratingSum / catAgg.count;
+                categories.put(category, avg);
+            } else {
+                // 当前窗口无数据，使用前一个窗口的平均值
+                Double prevAvg = agg.previousAvgs != null ? agg.previousAvgs.get(category) : null;
+                categories.put(category, prevAvg != null ? prevAvg : 0.0);
+            }
         }
         node.set("categories", categories);
         
@@ -205,6 +212,7 @@ public class JsonReviewConsumer {
     public static class WindowAggregationOutput {
         public long windowStart;
         public Map<String, CategoryAgg> categoryAggs;
+        public Map<String, Double> previousAvgs; // 存储前一个窗口的平均值
 
         public WindowAggregationOutput() {
         }
@@ -212,6 +220,13 @@ public class JsonReviewConsumer {
         public WindowAggregationOutput(long windowStart, Map<String, CategoryAgg> categoryAggs) {
             this.windowStart = windowStart;
             this.categoryAggs = categoryAggs;
+            this.previousAvgs = new java.util.HashMap<>();
+        }
+
+        public WindowAggregationOutput(long windowStart, Map<String, CategoryAgg> categoryAggs, Map<String, Double> previousAvgs) {
+            this.windowStart = windowStart;
+            this.categoryAggs = categoryAggs;
+            this.previousAvgs = previousAvgs != null ? previousAvgs : new java.util.HashMap<>();
         }
     }
 
@@ -231,11 +246,14 @@ public class JsonReviewConsumer {
     /**
      * 全局窗口按时间切分：首条记录 timestamp 为窗口起点，超过窗口长度则输出上一窗口全部 category 的聚合。
      * 每个窗口输出一个 WindowAggregationOutput，包含所有分类的统计。
+     * 
+     * 对于平均值聚合，当某个品类在当前窗口为空时，保持上一个窗口的平均值。
      */
     public static class GlobalWindowAggregator extends KeyedProcessFunction<Integer, ReviewRecord, WindowAggregationOutput> {
         private final long windowSizeMillis;
         private transient ValueState<Long> windowStartState; // 当前窗口起点
         private transient MapState<String, CategoryAgg> categoryAggState; // 窗口内各 category 的计数与评分和
+        private transient MapState<String, Double> previousAvgState; // 上一个窗口各 category 的平均值
 
         public GlobalWindowAggregator(long windowSizeMillis) {
             this.windowSizeMillis = windowSizeMillis;
@@ -253,6 +271,13 @@ public class JsonReviewConsumer {
                             TypeInformation.of(String.class),
                             TypeInformation.of(new TypeHint<CategoryAgg>() {}));
             categoryAggState = getRuntimeContext().getMapState(categoryAggDesc);
+            
+            MapStateDescriptor<String, Double> previousAvgDesc =
+                    new MapStateDescriptor<>(
+                            "previousAvg",
+                            TypeInformation.of(String.class),
+                            TypeInformation.of(Double.class));
+            previousAvgState = getRuntimeContext().getMapState(previousAvgDesc);
         }
 
         @Override
@@ -276,6 +301,10 @@ public class JsonReviewConsumer {
             } else {
                 // 超过窗口边界：输出上一窗口全部 category 聚合，开启新窗口
                 emitWindow(out, windowStart);
+                
+                // 保存当前窗口的平均值作为前一个窗口的平均值
+                savePreviousAverages();
+                
                 categoryAggState.clear();
                 windowStartState.update(value.timestamp);
                 addToCategoryAgg(value.category, value.rating);
@@ -292,6 +321,16 @@ public class JsonReviewConsumer {
             categoryAggState.put(category, agg);
         }
 
+        private void savePreviousAverages() throws Exception {
+            // 保存当前窗口的平均值供下一个窗口使用
+            for (Map.Entry<String, CategoryAgg> entry : categoryAggState.entries()) {
+                String category = entry.getKey();
+                CategoryAgg agg = entry.getValue();
+                double avg = agg.count > 0 ? agg.ratingSum / agg.count : 0.0;
+                previousAvgState.put(category, avg);
+            }
+        }
+
         private void emitWindow(Collector<WindowAggregationOutput> out, long windowStart) throws Exception {
             // 获取所有当前聚合的分类数据
             Map<String, CategoryAgg> allCategoryAggs = new java.util.HashMap<>();
@@ -299,8 +338,14 @@ public class JsonReviewConsumer {
                 allCategoryAggs.put(entry.getKey(), entry.getValue());
             }
             
+            // 获取前一个窗口的平均值
+            Map<String, Double> prevAvgs = new java.util.HashMap<>();
+            for (Map.Entry<String, Double> entry : previousAvgState.entries()) {
+                prevAvgs.put(entry.getKey(), entry.getValue());
+            }
+            
             // 输出一个包含所有分类的聚合对象
-            out.collect(new WindowAggregationOutput(windowStart, allCategoryAggs));
+            out.collect(new WindowAggregationOutput(windowStart, allCategoryAggs, prevAvgs));
         }
     }
 }
