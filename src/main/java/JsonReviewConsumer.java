@@ -68,19 +68,21 @@ public class JsonReviewConsumer {
     };
 
     public static void main(String[] args) throws Exception {
-        // args[0]: 输入 topic, args[1]: 聚合窗口大小（小时）
-        if (args.length < 2) {
-            System.err.println("Usage: JsonReviewConsumer <input-topic> <window-hours>");
+        // args[0]: 输入 topic, args[1]: 计数聚合窗口大小（小时）, args[2]: 平均值聚合窗口大小（小时）
+        if (args.length < 3) {
+            System.err.println("Usage: JsonReviewConsumer <input-topic> <count-window-hours> <avg-window-hours>");
             return;
         }
 
         String inputTopic = args[0];
-        long windowHours = Long.parseLong(args[1]);
-        if (windowHours <= 0) {
+        long countWindowHours = Long.parseLong(args[1]);
+        long avgWindowHours = Long.parseLong(args[2]);
+        if (countWindowHours <= 0 || avgWindowHours <= 0) {
             throw new IllegalArgumentException("window-hours must be greater than 0");
         }
 
-        long windowSizeMillis = Time.hours(windowHours).toMilliseconds(); // 小时转毫秒
+        long countWindowSizeMillis = Time.hours(countWindowHours).toMilliseconds(); // 计数窗口大小（毫秒）
+        long avgWindowSizeMillis = Time.hours(avgWindowHours).toMilliseconds(); // 平均值窗口大小（毫秒）
 
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(); // 默认流执行环境
         env.setParallelism(1); // 设置并行度为1，避免资源不足
@@ -102,23 +104,30 @@ public class JsonReviewConsumer {
                 .addSource(kafkaConsumer, "Kafka JSON Source")
                 .map(JsonReviewConsumer::parseReview);
 
-        // 基于记录里的 timestamp 字段进行滚动窗口聚合（按小时，首条记录定义窗口起点）
-        // 注意：窗口划分只看时间，不按 category 分区；但窗口内对每个 category 分别计算 count / avg
-        DataStream<WindowAggregationOutput> aggregated = reviews
+        // 基于记录里的 timestamp 字段进行滚动窗口聚合
+        // 计数聚合：使用 countWindowSizeMillis
+        DataStream<WindowAggregationOutput> countAggregated = reviews
                 .keyBy(r -> 0) // 单一 key，确保全局窗口仅由时间驱动
-                .process(new GlobalWindowAggregator(windowSizeMillis));
+                .process(new GlobalWindowAggregator(countWindowSizeMillis))
+                .name("count aggregation");
+
+        // 平均值聚合：使用 avgWindowSizeMillis
+        DataStream<WindowAggregationOutput> avgAggregated = reviews
+                .keyBy(r -> 0) // 单一 key，确保全局窗口仅由时间驱动
+                .process(new GlobalWindowAggregator(avgWindowSizeMillis))
+                .name("average aggregation");
 
         // 向两个 output topics 输出聚合结果
         KafkaSink<String> countSink = buildSink("reviews_cnt");
         KafkaSink<String> rateSink = buildSink("reviews_rate");
 
-        aggregated
+        countAggregated
                 .map(JsonReviewConsumer::toCountJson)
                 .name("to reviews_cnt json")
                 .sinkTo(countSink)
                 .name("reviews_cnt sink");
 
-        aggregated
+        avgAggregated
                 .map(JsonReviewConsumer::toAverageJson)
                 .name("to reviews_rate json")
                 .sinkTo(rateSink)
