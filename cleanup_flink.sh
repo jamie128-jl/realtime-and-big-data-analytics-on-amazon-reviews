@@ -19,6 +19,7 @@ echo ""
 echo "========== Step 2: 删除 Kafka topics =========="
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_cnt 2>/dev/null || echo "reviews_cnt topic 不存在或已删除"
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_rate 2>/dev/null || echo "reviews_rate topic 不存在或已删除"
+kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_warning 2>/dev/null || echo "reviews_warning topic 不存在或已删除"
 sleep 2
 
 echo ""

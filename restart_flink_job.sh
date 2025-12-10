@@ -24,12 +24,14 @@ echo ""
 echo "========== Step 3: 删除旧的 Kafka topics =========="
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_cnt 2>/dev/null || echo "reviews_cnt topic 不存在或已删除"
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_rate 2>/dev/null || echo "reviews_rate topic 不存在或已删除"
+kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --delete --topic reviews_warning 2>/dev/null || echo "reviews_warning topic 不存在或已删除"
 sleep 2
 
 echo ""
 echo "========== Step 4: 创建新的 Kafka topics =========="
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --create --topic reviews_cnt --partitions 1 --replication-factor 1
 kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --create --topic reviews_rate --partitions 1 --replication-factor 1
+kafka-topics.sh --bootstrap-server nyu-dataproc-w-0:9092 --create --topic reviews_warning --partitions 1 --replication-factor 1
 echo "Topics 创建完成"
 
 echo ""
@@ -46,4 +48,5 @@ sleep 3
 echo ""
 echo "========== Step 7: 启动消费者监听 reviews_cnt topic =========="
 echo "开始消费 reviews_cnt topic (按 Ctrl+C 停止):"
-kafka-console-consumer.sh --bootstrap-server nyu-dataproc-w-1:9092 --topic reviews_cnt --from-beginning
+
+kafka-console-consumer.sh --bootstrap-server nyu-dataproc-w-1:9092 --topic reviews_warning --from-beginning
