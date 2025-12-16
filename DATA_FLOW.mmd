@@ -1,0 +1,35 @@
+graph TD
+    A["Kafka Topic<br/>reviewsstream_json"] -->|JSON strings| B["FlinkKafkaConsumer<br/>SimpleStringSchema"]
+    
+    B -->|map| C["parseReview<br/>ReviewRecord"]
+    
+    C -->|keyBy 0| D["GlobalWindowAggregator<br/>Count Window<br/>1 hour"]
+    C -->|keyBy 0| E["GlobalWindowAggregator<br/>Average Window<br/>1 hour"]
+    
+    D -->|processElement| F["Process Count Aggregation<br/>categoryAggState"]
+    E -->|processElement| G["Process Average Aggregation<br/>categoryAggState"]
+    
+    F -->|window boundary| H["emitWindow<br/>WindowAggregationOutput"]
+    G -->|window boundary| I["emitWindow<br/>WindowAggregationOutput"]
+    
+    H -->|map toCountJson| J["Format to JSON<br/>count values"]
+    I -->|map toAverageJson| K["Format to JSON<br/>average values"]
+    
+    J -->|sinkTo| L["KafkaSink<br/>reviews_cnt"]
+    K -->|sinkTo| M["KafkaSink<br/>reviews_rate"]
+    I -->|map toWarningJson| N["Anomaly Detection<br/>Review Surge<br/>Rating Drop"]
+    N -->|filter != null| O["KafkaSink<br/>reviews_warning"]
+    
+    L -->|Output| P["Output Topic<br/>reviews_cnt<br/>count per category"]
+    M -->|Output| Q["Output Topic<br/>reviews_rate<br/>average per category"]
+    O -->|Output| R["Output Topic<br/>reviews_warning<br/>anomalies"]
+    
+    style A fill:#e1f5ff
+    style P fill:#c8e6c9
+    style Q fill:#c8e6c9
+    style R fill:#ffccbc
+    style F fill:#fff9c4
+    style G fill:#fff9c4
+    style H fill:#f0f4c3
+    style I fill:#f0f4c3
+    style N fill:#ffccbc

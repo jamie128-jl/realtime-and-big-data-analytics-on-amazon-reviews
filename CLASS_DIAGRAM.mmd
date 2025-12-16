@@ -1,0 +1,113 @@
+classDiagram
+    class JsonReviewConsumer {
+        -String BOOTSTRAP_SERVERS
+        -ObjectMapper OBJECT_MAPPER
+        -String[] ALL_CATEGORIES
+        -double REVIEW_SURGE_THRESHOLD
+        -double RATE_DROP_THRESHOLD
+        -int HISTORY_WINDOW_COUNT
+        +main(String[] args) void
+        +buildSink(String topic) KafkaSink
+        +parseReview(String json) ReviewRecord
+        +toCountJson(WindowAggregationOutput) String
+        +toAverageJson(WindowAggregationOutput) String
+        +toWarningJson(WindowAggregationOutput) String
+    }
+
+    class ReviewRecord {
+        +String category
+        +double rating
+        +long timestamp
+        +ReviewRecord()
+        +ReviewRecord(String, double, long)
+    }
+
+    class WindowAggregationOutput {
+        +long windowStart
+        +Map~String, CategoryAgg~ categoryAggs
+        +Map~String, Double~ previousAvgs
+        +Map~String, Long~ previousCounts
+        +Map~String, CategoryWindowHistory~ categoryHistory
+        +WindowAggregationOutput()
+        +WindowAggregationOutput(long, Map)
+        +WindowAggregationOutput(long, Map, Map)
+        +WindowAggregationOutput(long, Map, Map, Map)
+        +WindowAggregationOutput(long, Map, Map, Map, Map)
+    }
+
+    class CategoryAgg {
+        +long count
+        +double ratingSum
+        +CategoryAgg()
+        +CategoryAgg(long, double)
+    }
+
+    class CategoryWindowHistory {
+        +LinkedList~Long~ countHistory
+        +LinkedList~Double~ avgHistory
+        +CategoryWindowHistory()
+        +addWindow(long, double) void
+        +getAverageCount() double
+        +getAverageRating() double
+    }
+
+    class GlobalWindowAggregator {
+        -long windowSizeMillis
+        -ValueState~Long~ windowStartState
+        -MapState~String, CategoryAgg~ categoryAggState
+        -MapState~String, Double~ previousAvgState
+        -MapState~String, Long~ previousCountState
+        -MapState~String, CategoryWindowHistory~ categoryHistoryState
+        +GlobalWindowAggregator(long)
+        +open(Configuration) void
+        +processElement(ReviewRecord, Context, Collector) void
+        -addToCategoryAgg(String, double) void
+        -savePreviousAverages() void
+        -emitWindow(Collector, long) void
+    }
+
+    %% Relationships
+    JsonReviewConsumer "1" --> "creates" GlobalWindowAggregator : instantiates
+    JsonReviewConsumer "1" --> "uses" ReviewRecord : parses input
+    JsonReviewConsumer "1" --> "uses" WindowAggregationOutput : emits output
+    JsonReviewConsumer "1" --> "uses" CategoryAgg : aggregates data
+
+    GlobalWindowAggregator "1" --> "processes" ReviewRecord : input
+    GlobalWindowAggregator "1" --> "emits" WindowAggregationOutput : output
+    GlobalWindowAggregator "1" --> "manages" CategoryAgg : state
+    GlobalWindowAggregator "1" --> "maintains" CategoryWindowHistory : state
+
+    WindowAggregationOutput "1" --> "contains" CategoryAgg : composition
+    WindowAggregationOutput "1" --> "contains" CategoryWindowHistory : composition
+    CategoryWindowHistory "1" --> "tracks" CategoryAgg : history data
+
+    note for JsonReviewConsumer "
+    Main orchestrator:
+    - Reads from Kafka topic
+    - Creates two parallel
+      aggregation streams
+    - Outputs to 3 Kafka sinks
+    "
+
+    note for GlobalWindowAggregator "
+    Core processing logic:
+    - Event-time windowing
+    - Stateful aggregation
+    - Window boundary detection
+    - Historical tracking
+    "
+
+    note for WindowAggregationOutput "
+    Output container:
+    - All category stats
+    - Previous window data
+    - Historical averages
+    - For anomaly detection
+    "
+
+    note for CategoryWindowHistory "
+    Maintains 10-window history:
+    - Rolling window buffer
+    - Statistical averaging
+    - Anomaly detection
+    "

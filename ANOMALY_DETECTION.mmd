@@ -1,0 +1,56 @@
+graph TD
+    A["WindowAggregationOutput<br/>emitted"] --> B["toWarningJson<br/>invoked"]
+    
+    B --> C["For each category<br/>in ALL_CATEGORIES"]
+    
+    C --> D["Get currentAgg<br/>from categoryAggs"]
+    C --> E["Get history<br/>from categoryHistory"]
+    
+    D --> F["Calculate<br/>currentCount<br/>currentAvg"]
+    E --> G["Calculate<br/>avgCountHistory<br/>avgRatingHistory"]
+    
+    F --> H["Check condition 1<br/>Review Surge"]
+    G --> H
+    
+    H -->|currentCount > 0<br/>avgCountHistory > 0| I["Calculate<br/>surgePercent = <br/>currentCount - avgCountHistory<br/>/ avgCountHistory * 100"]
+    
+    I --> J{"surgePercent<br/>>= 100%<br/>THRESHOLD?"}
+    
+    J -->|YES| K["Add Warning<br/>Category: Order spiked<br/>surge%, avg→now"]
+    J -->|NO| L["No warning"]
+    
+    H -->|No history| M["Skip"]
+    
+    K --> N["Check condition 2<br/>Rating Drop"]
+    L --> N
+    M --> N
+    
+    N --> O["Calculate<br/>rateDropPercent = <br/>avgRatingHistory - currentAvg<br/>/ avgRatingHistory * 100"]
+    
+    O --> P{"rateDropPercent<br/>>= 50%<br/>THRESHOLD?"}
+    
+    P -->|YES| Q["Add Warning<br/>Category: Rating declined<br/>dropPercent%, avg→now"]
+    P -->|NO| R["No warning"]
+    
+    Q --> S{"More<br/>categories?"}
+    R --> S
+    
+    S -->|YES| C
+    S -->|NO| T{"warnings<br/>list<br/>empty?"}
+    
+    T -->|YES| U["Return null<br/>No anomalies"]
+    T -->|NO| V["Return warnings string<br/>Emit to Kafka"]
+    
+    U --> W["Filter: null values dropped"]
+    V --> W
+    
+    W --> X["KafkaSink<br/>reviews_warning"]
+    
+    style A fill:#e3f2fd
+    style B fill:#fff3e0
+    style H fill:#fff3e0
+    style N fill:#fff3e0
+    style K fill:#ffccbc
+    style Q fill:#ffccbc
+    style V fill:#ffccbc
+    style X fill:#ffccbc

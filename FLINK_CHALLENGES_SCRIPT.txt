@@ -1,0 +1,80 @@
+================================================================================
+OVERCOMING FLINK CHALLENGES - PRESENTATION SCRIPT
+================================================================================
+
+Good afternoon everyone. Today I'd like to share how we tackled several significant 
+challenges while implementing our Flink-based streaming analytics solution.
+
+Our first major hurdle was API instability. The latest Flink Kafka connector proved 
+unreliable in our Dataproc environment, causing frequent ClassCastException errors 
+during deserialization. After extensive debugging, we made the strategic decision to 
+use the deprecated FlinkKafkaConsumer API instead of the newer KafkaSource. While 
+this meant trading cutting-edge features for stability, it ultimately proved the 
+right choice - our pipeline has run reliably ever since.
+
+The second challenge involved complex windowing requirements. Our use case demanded 
+different window sizes for different metrics: shorter windows for order count tracking 
+to enable rapid anomaly detection, and longer windows for rating averages to smooth 
+out noise. We solved this by creating two parallel aggregation streams from the same 
+input source, each configured with its own GlobalWindowAggregator instance. This dual-
+stream architecture allowed us to customize window sizes independently while 
+maintaining code reusability.
+
+A third critical challenge was implementing event-time based windowing with simulated 
+streaming data. Since we were generating streams from static historical files, we 
+couldn't rely on processing time. Our solution was to implement a custom 
+KeyedProcessFunction that aligns windows based on the first record's timestamp field. 
+This "first-record-aligned" approach ensures consistent window boundaries regardless 
+of when the data is replayed, making our pipeline testable and reproducible.
+
+State management presented our fourth challenge. To support anomaly detection, we 
+needed to maintain rolling 10-window history for each product category while also 
+preserving previous window averages for smooth transitions. We leveraged Flink's 
+managed state primitives - specifically MapState and ValueState - to efficiently 
+track this information. The CategoryWindowHistory class uses LinkedLists with 
+automatic trimming to maintain exactly 10 windows of history, providing statistical 
+baselines for surge and drop detection without unbounded memory growth.
+
+Finally, dependency management across our Dataproc cluster required careful version 
+alignment. We marked Flink dependencies as "provided" in our pom.xml to avoid conflicts 
+with the cluster's pre-installed versions, and used Maven's shade plugin to package 
+only our application logic and third-party libraries like Jackson. This approach 
+minimized jar size and eliminated version conflicts.
+
+Through these challenges, our team developed valuable debugging skills, learned to 
+make pragmatic engineering tradeoffs, and gained hands-on experience with production-
+grade stream processing. The end result is a robust, stateful pipeline capable of 
+real-time aggregation and anomaly detection at scale.
+
+Thank you.
+
+================================================================================
+SHORTER VERSION (200 words)
+================================================================================
+
+Our Flink implementation faced several critical challenges. First, the latest Kafka 
+connector API proved unstable in our Dataproc environment, causing persistent 
+deserialization errors. We overcame this by switching to the deprecated 
+FlinkKafkaConsumer API, trading modern features for production stability.
+
+Second, we needed different window sizes for different metrics - shorter windows for 
+order counts and longer windows for rating averages. We solved this by creating two 
+parallel aggregation streams from the same input, each with independently configured 
+GlobalWindowAggregator instances.
+
+Third, implementing event-time windowing with simulated streaming data required a 
+custom solution. We built a "first-record-aligned" windowing approach using 
+KeyedProcessFunction, where window boundaries align to the first record's timestamp 
+rather than processing time, ensuring reproducibility.
+
+Fourth, state management for anomaly detection demanded efficient tracking of 10-
+window history per category. We leveraged Flink's managed state primitives - MapState 
+and ValueState - with self-trimming LinkedLists in CategoryWindowHistory to maintain 
+bounded memory usage.
+
+Finally, dependency conflicts across Dataproc nodes were resolved by marking Flink 
+dependencies as "provided" and using Maven shade plugin to package only application 
+code. These challenges taught us valuable lessons in pragmatic engineering and 
+production-grade stream processing.
+
+================================================================================

@@ -14,10 +14,13 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.streaming.api.windowing.time.Time;
 import org.apache.flink.util.Collector;
+import org.apache.flink.formats.avro.AvroDeserializationSchema;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.avro.specific.SpecificRecordBase;
 
 import java.util.Map;
 import java.util.Properties;
@@ -92,22 +95,22 @@ public class JsonReviewConsumer {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(); // 默认流执行环境
         env.setParallelism(1); // 设置并行度为1，避免资源不足
 
-        // 使用老的 FlinkKafkaConsumer API（稳定，无序列化bug）
+        // 使用 Avro 反序列化器
         Properties props = new Properties();
         props.setProperty("bootstrap.servers", BOOTSTRAP_SERVERS);
-        props.setProperty("group.id", "flink-json-consumer");
+        props.setProperty("group.id", "flink-avro-consumer");
         
-        FlinkKafkaConsumer<String> kafkaConsumer = new FlinkKafkaConsumer<>(
+        FlinkKafkaConsumer<Review> kafkaConsumer = new FlinkKafkaConsumer<>(
                 inputTopic,
-                new SimpleStringSchema(),
+                AvroDeserializationSchema.forSpecific(Review.class),
                 props
         );
         kafkaConsumer.setStartFromEarliest(); // 从最早的offset开始读取
 
-        // 读取 JSON 字符串 -> 解析成包含 category/rating/timestamp 的 ReviewRecord
+        // 读取 Avro 记录 -> 转换成包含 category/rating/timestamp 的 ReviewRecord
         DataStream<ReviewRecord> reviews = env
-                .addSource(kafkaConsumer, "Kafka JSON Source")
-                .map(JsonReviewConsumer::parseReview);
+                .addSource(kafkaConsumer, "Kafka Avro Source")
+                .map(JsonReviewConsumer::fromAvroReview);
 
         // 基于记录里的 timestamp 字段进行滚动窗口聚合
         // 计数聚合：使用 countWindowSizeMillis
@@ -163,6 +166,15 @@ public class JsonReviewConsumer {
                 .build();
     }
 
+    private static ReviewRecord fromAvroReview(Review avroReview) {
+        String category = avroReview.getCategory() != null ? avroReview.getCategory().toString() : "Unknown";
+        double rating = avroReview.getRating();
+        long timestamp = avroReview.getTimestamp();
+
+        return new ReviewRecord(category, rating, timestamp);
+    }
+
+    // 保留 JSON 解析方法以备不时之需
     private static ReviewRecord parseReview(String json) throws Exception {
         JsonNode node = OBJECT_MAPPER.readTree(json);
         String category = node.has("category") ? node.get("category").asText("Unknown") : "Unknown";

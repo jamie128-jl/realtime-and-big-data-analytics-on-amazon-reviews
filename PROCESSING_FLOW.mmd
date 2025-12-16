@@ -1,0 +1,33 @@
+graph LR
+    START["ReviewRecord<br/>arrives"] 
+    
+    START --> CHECK{"windowStart<br/>exists?"}
+    
+    CHECK -->|NO - First record| INIT["Initialize<br/>windowStart = record.timestamp<br/>Add to categoryAggState"]
+    
+    CHECK -->|YES| BOUNDARY{"record.timestamp<br/>< windowStart +<br/>windowSize?"}
+    
+    BOUNDARY -->|YES - Within window| ACCUM["Accumulate<br/>categoryAggState<br/>count++<br/>ratingSum+= rating"]
+    
+    BOUNDARY -->|NO - Beyond boundary| EMIT["emitWindow<br/>Collect categoryAggs<br/>Collect previousAvgs<br/>Collect previousCounts<br/>Collect categoryHistory<br/>out.collect<br/>WindowAggregationOutput"]
+    
+    EMIT --> SAVE["savePreviousAverages<br/>Update previousAvgState<br/>Update previousCountState<br/>Update categoryHistoryState<br/>Maintain 10-window history"]
+    
+    SAVE --> RESET["Reset for new window<br/>Clear categoryAggState<br/>windowStart = record.timestamp<br/>Add current record"]
+    
+    RESET --> ACCUM
+    
+    ACCUM --> LOOP["Wait for next<br/>ReviewRecord"]
+    LOOP --> START
+    
+    INIT --> LOOP
+    
+    style START fill:#e3f2fd
+    style CHECK fill:#fff3e0
+    style INIT fill:#f3e5f5
+    style ACCUM fill:#e8f5e9
+    style BOUNDARY fill:#fff3e0
+    style EMIT fill:#fce4ec
+    style SAVE fill:#ede7f6
+    style RESET fill:#f3e5f5
+    style LOOP fill:#e0f2f1
