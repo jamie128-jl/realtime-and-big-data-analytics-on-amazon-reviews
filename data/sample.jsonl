@@ -1,0 +1,3 @@
+{"rating":4.0,"title":"Good","text":"Works well and arrived quickly.","asin":"B07EXAMPLE","parent_asin":"B07EXAMPLE","user_id":"USER123","timestamp":1700000000000,"helpful_vote":2,"verified_purchase":true,"category":"Electronics"}
+{"rating":5.0,"title":"Excellent","text":"Excellent product and very useful.","asin":"B08EXAMPLE","parent_asin":"B08EXAMPLE","user_id":"USER456","timestamp":1700001000000,"helpful_vote":5,"verified_purchase":true,"category":"Books"}
+{"rating":3.0,"title":"Average","text":"The product is okay but not great.","asin":"B09EXAMPLE","parent_asin":"B09EXAMPLE","user_id":"USER789","timestamp":1700002000000,"helpful_vote":1,"verified_purchase":false,"category":"Home_and_Kitchen"}

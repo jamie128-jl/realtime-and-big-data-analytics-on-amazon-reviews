@@ -38,7 +38,8 @@ env/
 
 # Large datasets and local data directories
 /current/
-/data/
+/data/*
+!/data/sample.jsonl
 /input/
 /input-*/
 input/

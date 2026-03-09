@@ -5,6 +5,7 @@ This repo holds the reproducible pieces of the Amazon reviews project: a Flink s
 ## Layout
 - `src/main/java/JsonReviewConsumer.java` — Flink job for windowed counts/averages and anomaly warnings (Avro schema in `src/main/resources/reviews.avsc`).
 - `hadoop/MapReduceCleaner.java` — map-only Hadoop job to filter/enrich JSONL reviews before streaming or warehousing.
+- `hive/Cat_level_analysis.hql` — Hive query for category-level batch analysis.
 - `python/` — Avro producers (`avro_producer.py`, `simple_avro_producer.py`), topic checker, and `requirements.txt`.
 - `scripts/` — operational helpers (`cleanup_flink.sh`, `restart_flink_job.sh`, `test_avro_setup.sh`).
 - `data/sample.jsonl` — small sample payload for local testing.
@@ -37,6 +38,8 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r python/requirements.txt
 python python/simple_avro_producer.py  # or python/avro_producer.py
 ```
+
+The repository is organized so source code, batch SQL, scripts, diagrams, and example data are separated into dedicated folders. This keeps the root directory limited to the Maven build file and top-level project documentation.
 
 ## Useful scripts
 - `scripts/test_avro_setup.sh` — sanity-checks Avro schema generation, Python deps, and Flink packaging.

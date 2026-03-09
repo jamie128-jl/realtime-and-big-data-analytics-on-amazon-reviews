@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 最简单的 Avro Producer 示例 - 单文件版本
-演示如何将 sample.jsonl 中的 JSON 编码为 Avro 并发送到 Kafka
+演示如何将 data/sample.jsonl 中的 JSON 编码为 Avro 并发送到 Kafka
 """
 
+from pathlib import Path
 from kafka import KafkaProducer
 import avro.schema
 import avro.io
@@ -13,7 +14,9 @@ import json
 # === 配置 ===
 KAFKA_BROKER = 'nyu-dataproc-w-0:9092'
 TOPIC = 'reviews_raw'
-SCHEMA_FILE = 'src/main/resources/reviews.avsc'
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_FILE = REPO_ROOT / 'src' / 'main' / 'resources' / 'reviews.avsc'
+SAMPLE_FILE = REPO_ROOT / 'data' / 'sample.jsonl'
 
 def encode_avro(data, schema):
     """JSON dict -> Avro bytes"""
@@ -24,7 +27,7 @@ def encode_avro(data, schema):
     return bytes_io.getvalue()
 
 # 加载 Schema
-schema = avro.schema.parse(open(SCHEMA_FILE, 'rb').read())
+schema = avro.schema.parse(SCHEMA_FILE.read_bytes())
 
 # 创建 Producer
 producer = KafkaProducer(
@@ -32,8 +35,8 @@ producer = KafkaProducer(
     value_serializer=lambda v: v  # 发送原始字节
 )
 
-# 从 sample.jsonl 读取并发送
-with open('sample.jsonl', 'r') as f:
+# 从 data/sample.jsonl 读取并发送
+with SAMPLE_FILE.open('r', encoding='utf-8') as f:
     for line in f:
         # 解析 JSON
         review = json.loads(line.strip())
